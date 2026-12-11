@@ -81,6 +81,7 @@ namespace AssetStudio.GUI
         private readonly List<int> previewTextureIds = new List<int>();
         private int checkerTextureId;
         private Dictionary<Mesh, Texture2D> meshTextureCache;
+        private readonly Dictionary<Texture2D, bool> textureDecodableCache = new Dictionary<Texture2D, bool>();
 
         // Attribute slots forced on every program so one VAO serves them all
         private const int AttributePosition = 0;
@@ -2300,6 +2301,7 @@ namespace AssetStudio.GUI
             glControl.Visible = false;
             ClearPreviewTextures();
             meshTextureCache = null;
+            textureDecodableCache.Clear();
             dumpTextBox.Clear();
             DumpTree.Clear(dumpTreeView);
             lastSelectedItem = null;
@@ -2737,7 +2739,7 @@ namespace AssetStudio.GUI
                 switch (item.Asset)
                 {
                     case Mesh mesh:
-                        return GetMeshTexture2D(mesh) != null;
+                        return IsTextureDecodable(GetMeshTexture2D(mesh));
                     case GameObject go:
                         return GameObjectHasTexture(go);
                     case Animator animator:
@@ -2766,11 +2768,11 @@ namespace AssetStudio.GUI
             {
                 if (transform.m_GameObject.TryGet(out var go) && go != null)
                 {
-                    if (go.m_SkinnedMeshRenderer != null && TryFirstMaterialTexture(go.m_SkinnedMeshRenderer.m_Materials, out _))
+                    if (go.m_SkinnedMeshRenderer != null && TryFirstMaterialTexture(go.m_SkinnedMeshRenderer.m_Materials, out var skinnedTexture) && IsTextureDecodable(skinnedTexture))
                         return true;
-                    if (go.m_MeshRenderer != null && TryFirstMaterialTexture(go.m_MeshRenderer.m_Materials, out _))
+                    if (go.m_MeshRenderer != null && TryFirstMaterialTexture(go.m_MeshRenderer.m_Materials, out var rendererTexture) && IsTextureDecodable(rendererTexture))
                         return true;
-                    if (go.m_MeshFilter != null && go.m_MeshFilter.m_Mesh.TryGet(out var mesh) && mesh != null && GetMeshTexture2D(mesh) != null)
+                    if (go.m_MeshFilter != null && go.m_MeshFilter.m_Mesh.TryGet(out var mesh) && mesh != null && IsTextureDecodable(GetMeshTexture2D(mesh)))
                         return true;
                 }
                 foreach (var childPtr in transform.m_Children)
@@ -2784,6 +2786,28 @@ namespace AssetStudio.GUI
                 Logger.Debug($"Texture check failed under \"{transform.Name}\": {e.Message}");
             }
             return false;
+        }
+
+        // A model counts as "having a texture" only when its base-colour texture can actually be decoded,
+        // matching what the preview shows (an undecodable texture falls back to the UV checker).
+        private bool IsTextureDecodable(Texture2D texture)
+        {
+            if (texture == null)
+                return false;
+            if (textureDecodableCache.TryGetValue(texture, out var decodable))
+                return decodable;
+            try
+            {
+                using var image = texture.ConvertToImage(true, Properties.Settings.Default.unpackNormalMaps);
+                decodable = image != null;
+            }
+            catch (Exception e)
+            {
+                Logger.Debug($"Texture decode check failed for \"{texture.m_Name}\": {e.Message}");
+                decodable = false;
+            }
+            textureDecodableCache[texture] = decodable;
+            return decodable;
         }
 
         // Keep one model per (name, type, size); prefer a model that has a texture
