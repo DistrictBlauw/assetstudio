@@ -735,6 +735,7 @@ namespace AssetStudio
                         dest = 1;
 
                     texture.Dest = dest;
+                    texture.Slot = texEnv.Key;
 
                     var ext = $".{options.TextureFormat.ToString().ToLower()}";
                     if (textureNameDictionary.TryGetValue(m_Texture2D, out var textureName))
@@ -787,7 +788,7 @@ namespace AssetStudio
             {
                 using (stream)
                 {
-                    iTex = new ImportedTexture(stream, name);
+                    iTex = new ImportedTexture(stream, name) { Source = m_Texture2D };
                     TextureList.Add(iTex);
                 }
             }

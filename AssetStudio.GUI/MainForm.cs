@@ -1681,6 +1681,8 @@ namespace AssetStudio.GUI
                                   + "'Ctrl W'=Wireframe | 'Ctrl S'=Shade | 'Ctrl N'=ReNormal | 'Ctrl T'=Texture";
                 if (previewTextures.Checked && uvData == null)
                     meshStatus += "\nNo UV0 on this mesh; showing the shaded view.";
+                if (useTexture && checkerTextureId != 0 && submeshDraws != null && submeshDraws.Count > 0 && submeshDraws[0].TextureId == checkerTextureId)
+                    meshStatus += "\nNo decodable base texture found; showing the UV checker.";
                 StatusStripUpdate(meshStatus);
             }
             else
@@ -1852,6 +1854,12 @@ namespace AssetStudio.GUI
                                   + "'Ctrl W'=Wireframe | 'Ctrl S'=Shade | 'Ctrl N'=ReNormal | 'Ctrl T'=Texture";
                 if (previewTextures.Checked && uvData == null)
                     modelStatus += "\nNo UV0 on this model; showing the shaded view.";
+                if (useTexture && checkerTextureId != 0 && submeshDraws != null)
+                {
+                    int fallbackCount = submeshDraws.Count(d => d.TextureId == checkerTextureId);
+                    if (fallbackCount > 0)
+                        modelStatus += $"\n{fallbackCount}/{submeshDraws.Count} submesh(es) have no decodable base texture (shown as UV checker).";
+                }
                 StatusStripUpdate(modelStatus);
             }
             else
@@ -2013,6 +2021,44 @@ namespace AssetStudio.GUI
             }
         }
 
+        // Shader slots that hold the albedo/base colour map, in preference order
+        private static readonly string[] BaseColorSlots =
+        {
+            "_MainTex", "_BaseMap", "_BaseColorMap", "_BaseColor", "_Albedo", "_AlbedoMap",
+            "_Diffuse", "_DiffuseMap", "_MainTexture", "_ColorMap", "_Texture", "_BaseColourMap"
+        };
+
+        private static bool IsBaseColorSlot(string slot)
+        {
+            if (string.IsNullOrEmpty(slot))
+                return false;
+            foreach (var name in BaseColorSlots)
+                if (string.Equals(slot, name, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            return false;
+        }
+
+        private static bool IsNonAlbedoSlot(string slot)
+        {
+            if (string.IsNullOrEmpty(slot))
+                return false;
+            var s = slot.ToLowerInvariant();
+            return s.Contains("normal") || s.Contains("bump") || s.Contains("spec") || s.Contains("gloss")
+                || s.Contains("rough") || s.Contains("metal") || s.Contains("occlusion") || s.Contains("_ao")
+                || s.Contains("mask") || s.Contains("emission") || s.Contains("emissive") || s.Contains("height")
+                || s.Contains("parallax") || s.Contains("detail") || s.Contains("smooth") || s.Contains("ramp")
+                || s.Contains("_cube") || s.Contains("cubemap") || s.Contains("_lut") || s.Contains("alpha");
+        }
+
+        private static bool TryGetTexture2D(UnityTexEnv texEnv, out Texture2D texture)
+        {
+            texture = null;
+            if (texEnv?.m_Texture == null)
+                return false;
+            return texEnv.m_Texture.TryGet<Texture2D>(out texture) && texture != null;
+        }
+
+        // Pick the albedo/base-colour texture of a material, never a normal/spec/mask map
         private static bool TryFirstMaterialTexture(List<PPtr<Material>> materials, out Texture2D texture)
         {
             texture = null;
@@ -2022,26 +2068,95 @@ namespace AssetStudio.GUI
             {
                 if (materialPtr == null || !materialPtr.TryGet(out var material) || material?.m_SavedProperties?.m_TexEnvs == null)
                     continue;
-                Texture2D fallback = null;
-                foreach (var texEnv in material.m_SavedProperties.m_TexEnvs)
+                var texEnvs = material.m_SavedProperties.m_TexEnvs;
+
+                // 1) a known base-colour slot
+                foreach (var baseSlot in BaseColorSlots)
                 {
-                    if (texEnv.Value?.m_Texture == null)
-                        continue;
-                    if (texEnv.Key == "_MainTex" && texEnv.Value.m_Texture.TryGet<Texture2D>(out var main) && main != null)
+                    foreach (var texEnv in texEnvs)
                     {
-                        texture = main;
+                        if (string.Equals(texEnv.Key, baseSlot, StringComparison.OrdinalIgnoreCase) && TryGetTexture2D(texEnv.Value, out var found))
+                        {
+                            texture = found;
+                            return true;
+                        }
+                    }
+                }
+                // 2) any slot that is not obviously a non-albedo map
+                foreach (var texEnv in texEnvs)
+                {
+                    if (IsNonAlbedoSlot(texEnv.Key))
+                        continue;
+                    if (TryGetTexture2D(texEnv.Value, out var found))
+                    {
+                        texture = found;
                         return true;
                     }
-                    if (fallback == null && texEnv.Value.m_Texture.TryGet<Texture2D>(out var any) && any != null)
-                        fallback = any;
                 }
-                if (fallback != null)
+                // 3) anything at all
+                foreach (var texEnv in texEnvs)
                 {
-                    texture = fallback;
-                    return true;
+                    if (TryGetTexture2D(texEnv.Value, out var found))
+                    {
+                        texture = found;
+                        return true;
+                    }
                 }
             }
             return false;
+        }
+
+        // Albedo/base-colour texture reference of a converted material
+        private static ImportedMaterialTexture ChooseBaseTexture(ImportedMaterial material)
+        {
+            if (material?.Textures == null || material.Textures.Count == 0)
+                return null;
+            foreach (var textureRef in material.Textures)
+                if (IsBaseColorSlot(textureRef.Slot))
+                    return textureRef;
+            foreach (var textureRef in material.Textures)
+                if (textureRef.Dest == 0 && !IsNonAlbedoSlot(textureRef.Slot))
+                    return textureRef;
+            foreach (var textureRef in material.Textures)
+                if (!IsNonAlbedoSlot(textureRef.Slot))
+                    return textureRef;
+            return null;
+        }
+
+        // Decode an imported texture through its source Texture2D when possible (the same path the
+        // Texture2D preview uses), then fall back to the encoded bytes. 0 when it cannot be decoded.
+        private int TryUploadImportedTexture(ImportedTexture importedTexture)
+        {
+            if (importedTexture == null)
+                return 0;
+            if (importedTexture.Source != null)
+            {
+                try
+                {
+                    using var image = importedTexture.Source.ConvertToImage(true, Properties.Settings.Default.unpackNormalMaps);
+                    var data = image?.ConvertToBytes();
+                    if (data != null && image.Width > 0 && image.Height > 0)
+                        return RegisterTexture(UploadTexture(data, image.Width, image.Height));
+                }
+                catch (Exception e)
+                {
+                    Logger.Debug($"Model preview texture \"{importedTexture.Name}\" failed to decode from source: {e.Message}");
+                }
+            }
+            if (importedTexture.Data != null && importedTexture.Data.Length > 0)
+            {
+                try
+                {
+                    var decoded = ImageExtensions.DecodeToBgra(importedTexture.Data);
+                    if (decoded.Data != null && decoded.Width > 0 && decoded.Height > 0)
+                        return RegisterTexture(UploadTexture(decoded.Data, decoded.Width, decoded.Height));
+                }
+                catch (Exception e)
+                {
+                    Logger.Debug($"Model preview texture \"{importedTexture.Name}\" failed to decode from bytes: {e.Message}");
+                }
+            }
+            return 0;
         }
 
         private int GetModelSubmeshTextureId(ModelConverter model, string materialName, Dictionary<string, int> cache)
@@ -2051,25 +2166,25 @@ namespace AssetStudio.GUI
                 ImportedMaterial material = null;
                 if (!string.IsNullOrEmpty(materialName) && model.MaterialList != null)
                     material = model.MaterialList.FirstOrDefault(x => x != null && x.Name == materialName);
-                var textureRef = material?.Textures?.FirstOrDefault(x => x.Dest == 0) ?? material?.Textures?.FirstOrDefault();
+                // A submesh can end up with no material name; use the model's only textured material then
+                if (material == null && string.IsNullOrEmpty(materialName) && model.MaterialList != null)
+                {
+                    var textured = model.MaterialList.Where(x => x?.Textures != null && x.Textures.Count > 0).ToList();
+                    if (textured.Count == 1)
+                        material = textured[0];
+                }
+
+                var textureRef = ChooseBaseTexture(material);
                 if (textureRef != null && !string.IsNullOrEmpty(textureRef.Name))
                 {
                     if (cache.TryGetValue(textureRef.Name, out var cachedId))
                         return cachedId;
                     ImportedTexture importedTexture = model.TextureList?.FirstOrDefault(x => x != null && x.Name == textureRef.Name);
-                    if (importedTexture?.Data != null && importedTexture.Data.Length > 0)
-                    {
-                        var decoded = ImageExtensions.DecodeToBgra(importedTexture.Data);
-                        if (decoded.Data != null && decoded.Width > 0 && decoded.Height > 0)
-                        {
-                            int id = RegisterTexture(UploadTexture(decoded.Data, decoded.Width, decoded.Height));
-                            cache[textureRef.Name] = id;
-                            return id;
-                        }
-                    }
-                    int checkerId = CheckerTextureId();
-                    cache[textureRef.Name] = checkerId;
-                    return checkerId;
+                    int id = TryUploadImportedTexture(importedTexture);
+                    if (id == 0)
+                        id = CheckerTextureId();
+                    cache[textureRef.Name] = id;
+                    return id;
                 }
             }
             catch (Exception e)

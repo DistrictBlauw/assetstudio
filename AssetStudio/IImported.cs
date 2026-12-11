@@ -209,6 +209,8 @@ namespace AssetStudio
     public class ImportedMaterialTexture
     {
         public string Name { get; set; }
+        /// <summary>The shader property that holds the texture (e.g. "_MainTex", "_BaseMap", "_BumpMap").</summary>
+        public string Slot { get; set; }
         public int Dest { get; set; }
         public Vector2 Offset { get; set; }
         public Vector2 Scale { get; set; }
@@ -218,6 +220,8 @@ namespace AssetStudio
     {
         public string Name { get; set; }
         public byte[] Data { get; set; }
+        /// <summary>The texture object it came from, kept so the GUI preview can decode it directly.</summary>
+        public Texture2D Source { get; set; }
 
         public ImportedTexture(MemoryStream stream, string name)
         {
