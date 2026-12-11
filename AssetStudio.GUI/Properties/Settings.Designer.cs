@@ -386,6 +386,30 @@ namespace AssetStudio.GUI.Properties {
         [global::System.Configuration.UserScopedSettingAttribute()]
         [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
         [global::System.Configuration.DefaultSettingValueAttribute("False")]
+        public bool texturedModelsOnly {
+            get {
+                return ((bool)(this["texturedModelsOnly"]));
+            }
+            set {
+                this["texturedModelsOnly"] = value;
+            }
+        }
+        
+        [global::System.Configuration.UserScopedSettingAttribute()]
+        [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
+        [global::System.Configuration.DefaultSettingValueAttribute("False")]
+        public bool dedupeModels {
+            get {
+                return ((bool)(this["dedupeModels"]));
+            }
+            set {
+                this["dedupeModels"] = value;
+            }
+        }
+        
+        [global::System.Configuration.UserScopedSettingAttribute()]
+        [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
+        [global::System.Configuration.DefaultSettingValueAttribute("False")]
         public bool enableModelPreview {
             get {
                 return ((bool)(this["enableModelPreview"]));

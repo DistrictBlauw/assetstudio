@@ -134,6 +134,8 @@ namespace AssetStudio.GUI
             enableModelPreview.Checked = Properties.Settings.Default.enableModelPreview;
             previewTextures.Checked = Properties.Settings.Default.previewTextures;
             modelsOnly.Checked = Properties.Settings.Default.modelsOnly;
+            texturedModelsOnly.Checked = Properties.Settings.Default.texturedModelsOnly;
+            dedupeModels.Checked = Properties.Settings.Default.dedupeModels;
             enableResolveDependencies.Checked = Properties.Settings.Default.enableResolveDependencies;
             skipContainer.Checked = Properties.Settings.Default.skipContainer;
             assetsManager.ResolveDependencies = enableResolveDependencies.Checked;
@@ -2682,6 +2684,27 @@ namespace AssetStudio.GUI
                     }
                 }
             }
+            // Shared texture-presence cache for the two model options below
+            Dictionary<AssetItem, bool> texturePresence = null;
+            bool ModelHasTexture(AssetItem item)
+            {
+                if (texturePresence == null)
+                    texturePresence = new Dictionary<AssetItem, bool>();
+                if (!texturePresence.TryGetValue(item, out var has))
+                {
+                    has = AssetHasTexture(item);
+                    texturePresence[item] = has;
+                }
+                return has;
+            }
+            if (Properties.Settings.Default.texturedModelsOnly)
+            {
+                visibleAssets = visibleAssets.FindAll(x => !IsModelAsset(x.Type) || ModelHasTexture(x));
+            }
+            if (Properties.Settings.Default.dedupeModels)
+            {
+                visibleAssets = DedupeModelAssets(visibleAssets, ModelHasTexture);
+            }
             if (!string.IsNullOrEmpty(listSearch.Text))
             {
                 if (TextSearch.TryCreate(listSearch.Text, false, out var search, out var error))
@@ -2699,6 +2722,99 @@ namespace AssetStudio.GUI
             assetListView.VirtualListSize = visibleAssets.Count;
             assetListView.EndUpdate();
             UpdateAssetCountStatus();
+        }
+
+        private static bool IsModelAsset(ClassIDType type)
+        {
+            return type == ClassIDType.GameObject || type == ClassIDType.Animator || type == ClassIDType.Mesh;
+        }
+
+        // Whether a model asset resolves to a base-colour texture through its materials
+        private bool AssetHasTexture(AssetItem item)
+        {
+            try
+            {
+                switch (item.Asset)
+                {
+                    case Mesh mesh:
+                        return GetMeshTexture2D(mesh) != null;
+                    case GameObject go:
+                        return GameObjectHasTexture(go);
+                    case Animator animator:
+                        return animator.m_GameObject.TryGet(out var gameObject) && GameObjectHasTexture(gameObject);
+                    default:
+                        return false;
+                }
+            }
+            catch (Exception e)
+            {
+                Logger.Debug($"Texture check failed for {item.Type}:{item.Text}: {e.Message}");
+                return false;
+            }
+        }
+
+        private bool GameObjectHasTexture(GameObject gameObject)
+        {
+            return TransformHasTexture(gameObject?.m_Transform, new HashSet<Transform>());
+        }
+
+        private bool TransformHasTexture(Transform transform, HashSet<Transform> visited)
+        {
+            if (transform == null || !visited.Add(transform))
+                return false;
+            try
+            {
+                if (transform.m_GameObject.TryGet(out var go) && go != null)
+                {
+                    if (go.m_SkinnedMeshRenderer != null && TryFirstMaterialTexture(go.m_SkinnedMeshRenderer.m_Materials, out _))
+                        return true;
+                    if (go.m_MeshRenderer != null && TryFirstMaterialTexture(go.m_MeshRenderer.m_Materials, out _))
+                        return true;
+                    if (go.m_MeshFilter != null && go.m_MeshFilter.m_Mesh.TryGet(out var mesh) && mesh != null && GetMeshTexture2D(mesh) != null)
+                        return true;
+                }
+                foreach (var childPtr in transform.m_Children)
+                {
+                    if (childPtr.TryGet(out var child) && child != null && TransformHasTexture(child, visited))
+                        return true;
+                }
+            }
+            catch (Exception e)
+            {
+                Logger.Debug($"Texture check failed under \"{transform.Name}\": {e.Message}");
+            }
+            return false;
+        }
+
+        // Keep one model per (name, type, size); prefer a model that has a texture
+        private List<AssetItem> DedupeModelAssets(List<AssetItem> assets, Func<AssetItem, bool> hasTexture)
+        {
+            var groups = new Dictionary<(string Name, ClassIDType Type, long Size), List<AssetItem>>();
+            foreach (var item in assets)
+            {
+                if (!IsModelAsset(item.Type))
+                    continue;
+                var key = (item.Text, item.Type, item.FullSize);
+                if (!groups.TryGetValue(key, out var list))
+                {
+                    list = new List<AssetItem>();
+                    groups.Add(key, list);
+                }
+                list.Add(item);
+            }
+            if (groups.Count == 0)
+                return assets;
+            var remove = new HashSet<AssetItem>();
+            foreach (var list in groups.Values)
+            {
+                if (list.Count <= 1)
+                    continue;
+                AssetItem keep = list.FirstOrDefault(hasTexture) ?? list[0];
+                foreach (var item in list)
+                    if (!ReferenceEquals(item, keep))
+                        remove.Add(item);
+            }
+            return remove.Count == 0 ? assets : assets.FindAll(x => !remove.Contains(x));
         }
 
         private void UpdateAssetCountStatus()
@@ -3140,6 +3256,28 @@ namespace AssetStudio.GUI
             Properties.Settings.Default.Save();
 
             if (visibleAssets.Count > 0)
+            {
+                FilterAssetList();
+            }
+        }
+
+        private void texturedModelsOnly_CheckedChanged(object sender, EventArgs e)
+        {
+            Properties.Settings.Default.texturedModelsOnly = texturedModelsOnly.Checked;
+            Properties.Settings.Default.Save();
+
+            if (exportableAssets.Count > 0)
+            {
+                FilterAssetList();
+            }
+        }
+
+        private void dedupeModels_CheckedChanged(object sender, EventArgs e)
+        {
+            Properties.Settings.Default.dedupeModels = dedupeModels.Checked;
+            Properties.Settings.Default.Save();
+
+            if (exportableAssets.Count > 0)
             {
                 FilterAssetList();
             }

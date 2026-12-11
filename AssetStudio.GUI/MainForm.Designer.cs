@@ -49,6 +49,8 @@ namespace AssetStudio.GUI
             enableModelPreview = new System.Windows.Forms.ToolStripMenuItem();
             previewTextures = new System.Windows.Forms.ToolStripMenuItem();
             modelsOnly = new System.Windows.Forms.ToolStripMenuItem();
+            texturedModelsOnly = new System.Windows.Forms.ToolStripMenuItem();
+            dedupeModels = new System.Windows.Forms.ToolStripMenuItem();
             toolStripSeparator11 = new System.Windows.Forms.ToolStripSeparator();
             displayInfo = new System.Windows.Forms.ToolStripMenuItem();
             dumpAsTree = new System.Windows.Forms.ToolStripMenuItem();
@@ -301,7 +303,7 @@ namespace AssetStudio.GUI
             // 
             // optionsToolStripMenuItem
             // 
-            optionsToolStripMenuItem.DropDownItems.AddRange(new System.Windows.Forms.ToolStripItem[] { displayAll, toolStripSeparator10, enablePreview, enableModelPreview, previewTextures, modelsOnly, toolStripSeparator11, displayInfo, dumpAsTree, enableResolveDependencies, skipContainer, toolStripSeparator12, toolStripMenuItem14, specifyUnityCNKey, toolStripSeparator13, toolStripMenuItem18, toolStripMenuItem19, showExpOpt });
+            optionsToolStripMenuItem.DropDownItems.AddRange(new System.Windows.Forms.ToolStripItem[] { displayAll, toolStripSeparator10, enablePreview, enableModelPreview, previewTextures, modelsOnly, texturedModelsOnly, dedupeModels, toolStripSeparator11, displayInfo, dumpAsTree, enableResolveDependencies, skipContainer, toolStripSeparator12, toolStripMenuItem14, specifyUnityCNKey, toolStripSeparator13, toolStripMenuItem18, toolStripMenuItem19, showExpOpt });
             optionsToolStripMenuItem.Name = "optionsToolStripMenuItem";
             optionsToolStripMenuItem.Size = new System.Drawing.Size(61, 20);
             optionsToolStripMenuItem.Text = "Options";
@@ -355,6 +357,24 @@ namespace AssetStudio.GUI
             modelsOnly.Size = new System.Drawing.Size(225, 22);
             modelsOnly.Text = "Filter models only";
             modelsOnly.CheckedChanged += modelsOnly_CheckedChanged;
+            // 
+            // texturedModelsOnly
+            // 
+            texturedModelsOnly.CheckOnClick = true;
+            texturedModelsOnly.Name = "texturedModelsOnly";
+            texturedModelsOnly.Size = new System.Drawing.Size(225, 22);
+            texturedModelsOnly.Text = "Filter models with textures only";
+            texturedModelsOnly.ToolTipText = "Hide model assets (GameObject/Animator/Mesh) whose materials resolve to no base-colour texture.";
+            texturedModelsOnly.CheckedChanged += texturedModelsOnly_CheckedChanged;
+            // 
+            // dedupeModels
+            // 
+            dedupeModels.CheckOnClick = true;
+            dedupeModels.Name = "dedupeModels";
+            dedupeModels.Size = new System.Drawing.Size(225, 22);
+            dedupeModels.Text = "Dedupe models (name/type/size)";
+            dedupeModels.ToolTipText = "For model assets with the same name, type and size, keep one row, preferring the one with a texture.";
+            dedupeModels.CheckedChanged += dedupeModels_CheckedChanged;
             // 
             // toolStripSeparator11
             // 
@@ -1843,6 +1863,8 @@ namespace AssetStudio.GUI
         private System.Windows.Forms.ToolStripMenuItem exportSelectedNodessplitToolStripMenuItem;
         private System.Windows.Forms.ToolStripMenuItem exportSelectedNodessplitSelectedAnimationClipsToolStripMenuItem;
         private System.Windows.Forms.ToolStripMenuItem modelsOnly;
+        private System.Windows.Forms.ToolStripMenuItem texturedModelsOnly;
+        private System.Windows.Forms.ToolStripMenuItem dedupeModels;
         private System.Windows.Forms.ToolStripMenuItem enableModelPreview;
         private System.Windows.Forms.ToolStripMenuItem previewTextures;
         private System.Windows.Forms.ToolStripMenuItem enableResolveDependencies;
