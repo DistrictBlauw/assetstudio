@@ -2327,6 +2327,7 @@ namespace AssetStudio.GUI
                 goToSceneHierarchyToolStripMenuItem.Visible = false;
                 showOriginalFileToolStripMenuItem.Visible = false;
                 exportAnimatorwithselectedAnimationClipMenuItem.Visible = false;
+                exportModelWithTexturesToolStripMenuItem.Visible = GetSelectedAssets().Any(x => IsModelAsset(x.Type));
 
                 if (assetListView.SelectedIndices.Count == 1)
                 {
@@ -2355,6 +2356,108 @@ namespace AssetStudio.GUI
         private void exportSelectedAssetsToolStripMenuItem_Click(object sender, EventArgs e)
         {
             ExportAssets(ExportFilter.Selected, ExportType.Convert);
+        }
+
+        private void exportModelWithTexturesToolStripMenuItem_Click(object sender, EventArgs e)
+        {
+            var models = GetSelectedAssets().Where(x => IsModelAsset(x.Type)).ToList();
+            if (models.Count == 0)
+            {
+                StatusStripUpdate("No model selected. Select a GameObject, Animator or Mesh first.");
+                return;
+            }
+
+            var saveFolderDialog = new OpenFolderDialog();
+            saveFolderDialog.InitialFolder = saveDirectoryBackup;
+            if (saveFolderDialog.ShowDialog(this) != DialogResult.OK)
+                return;
+
+            timer.Stop();
+            saveDirectoryBackup = saveFolderDialog.Folder;
+            var exportRoot = saveFolderDialog.Folder;
+            var exported = 0;
+            foreach (var model in models)
+            {
+                try
+                {
+                    if (ExportModelAndTextures(model, exportRoot))
+                        exported++;
+                }
+                catch (Exception ex)
+                {
+                    Logger.Error($"Exporting {model.Type}:{model.Text} with textures failed\r\n{ex.Message}");
+                }
+            }
+
+            StatusStripUpdate($"Exported {exported}/{models.Count} model(s) with textures to {exportRoot}");
+            if (exported > 0 && Properties.Settings.Default.openAfterExport)
+            {
+                Process.Start(new ProcessStartInfo("explorer.exe", $"\"{exportRoot}\"") { UseShellExecute = true });
+            }
+        }
+
+        // Export one model. GameObjects/Animators go through the FBX exporter, which writes the textures it
+        // references next to the FBX; a raw Mesh is an OBJ with no material, so its textures are written separately.
+        private bool ExportModelAndTextures(AssetItem item, string exportRoot)
+        {
+            switch (item.Asset)
+            {
+                case GameObject:
+                    return Exporter.ExportGameObject(item, exportRoot);
+                case Animator:
+                    return Exporter.ExportAnimator(item, exportRoot);
+                case Mesh mesh:
+                {
+                    var exported = Exporter.ExportMesh(item, exportRoot);
+                    ExportMeshTextures(mesh, Path.Combine(exportRoot, "Textures"));
+                    return exported;
+                }
+                default:
+                    return false;
+            }
+        }
+
+        // Export every base-colour Texture2D used by renderers that draw this mesh
+        private void ExportMeshTextures(Mesh mesh, string texturesDir)
+        {
+            var seen = new HashSet<Texture2D>();
+            void ExportFromMaterials(List<PPtr<Material>> materials)
+            {
+                if (materials == null)
+                    return;
+                foreach (var materialPtr in materials)
+                {
+                    if (materialPtr == null || !materialPtr.TryGet(out _))
+                        continue;
+                    if (TryFirstMaterialTexture(new List<PPtr<Material>> { materialPtr }, out var texture) && texture != null && seen.Add(texture))
+                    {
+                        try
+                        {
+                            Exporter.ExportTexture2D(new AssetItem(texture), texturesDir);
+                        }
+                        catch (Exception e)
+                        {
+                            Logger.Debug($"Texture export failed for \"{texture.Name}\": {e.Message}");
+                        }
+                    }
+                }
+            }
+
+            foreach (var assetsFile in assetsManager.assetsFileList)
+            {
+                foreach (var obj in assetsFile.Objects)
+                {
+                    if (obj is SkinnedMeshRenderer smr && smr.m_Mesh != null && smr.m_Mesh.TryGet(out var skinnedMesh) && ReferenceEquals(skinnedMesh, mesh))
+                    {
+                        ExportFromMaterials(smr.m_Materials);
+                    }
+                    else if (obj is GameObject go && go.m_MeshFilter != null && go.m_MeshRenderer != null
+                             && go.m_MeshFilter.m_Mesh.TryGet(out var filterMesh) && ReferenceEquals(filterMesh, mesh))
+                    {
+                        ExportFromMaterials(go.m_MeshRenderer.m_Materials);
+                    }
+                }
+            }
         }
 
         private void showOriginalFileToolStripMenuItem_Click(object sender, EventArgs e)
