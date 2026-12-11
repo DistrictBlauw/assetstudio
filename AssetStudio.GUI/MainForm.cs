@@ -67,6 +67,26 @@ namespace AssetStudio.GUI
         private int wireFrameMode;
         private int shadeMode;
         private int normalMode;
+
+        // Texture (UV) preview state
+        private int pgmTextureID;
+        private int attributeTextureCoord;
+        private int uniformTextureSampler;
+        private int uniformTextureModelMatrix;
+        private int uniformTextureViewMatrix;
+        private int uniformTextureProjMatrix;
+        private OpenTK.Mathematics.Vector2[] uvData;
+        private bool useTexture;
+        private List<(int IndexCount, int IndexOffset, int TextureId)> submeshDraws;
+        private readonly List<int> previewTextureIds = new List<int>();
+        private int checkerTextureId;
+        private Dictionary<Mesh, Texture2D> meshTextureCache;
+
+        // Attribute slots forced on every program so one VAO serves them all
+        private const int AttributePosition = 0;
+        private const int AttributeNormalDirection = 1;
+        private const int AttributeVertexColor = 2;
+        private const int AttributeTextureCoord = 3;
         #endregion
 
         //asset list sorting
@@ -112,6 +132,7 @@ namespace AssetStudio.GUI
             dumpAsTree.Checked = Properties.Settings.Default.dumpAsTree;
             enablePreview.Checked = Properties.Settings.Default.enablePreview;
             enableModelPreview.Checked = Properties.Settings.Default.enableModelPreview;
+            previewTextures.Checked = Properties.Settings.Default.previewTextures;
             modelsOnly.Checked = Properties.Settings.Default.modelsOnly;
             enableResolveDependencies.Checked = Properties.Settings.Default.enableResolveDependencies;
             skipContainer.Checked = Properties.Settings.Default.skipContainer;
@@ -549,6 +570,10 @@ namespace AssetStudio.GUI
                             normalMode = (normalMode + 1) % 2;
                             CreateVAO();
                             glControl.Invalidate();
+                            break;
+                        case Keys.T:
+                            //Toggle UV/texture preview (re-runs the current preview through the menu handler)
+                            previewTextures.Checked = !previewTextures.Checked;
                             break;
                     }
                 }
@@ -1492,6 +1517,7 @@ namespace AssetStudio.GUI
 
         private void PreviewMesh(Mesh m_Mesh)
         {
+            ClearPreviewTextures();
             if (m_Mesh.m_VertexCount > 0)
             {
                 viewMatrixData = Matrix4.CreateRotationY(-(float)Math.PI / 4) * Matrix4.CreateRotationX(-(float)Math.PI / 6);
@@ -1628,11 +1654,34 @@ namespace AssetStudio.GUI
                     }
                 }
                 #endregion
+                #region UV
+                if (previewTextures.Checked)
+                    BuildMeshUV(m_Mesh);
+                #endregion
                 glControl.Visible = true;
+                EnsureGLResources();
+                if (previewTextures.Checked && uvData != null)
+                {
+                    int texId = GetRawMeshTextureId(m_Mesh);
+                    submeshDraws = new List<(int IndexCount, int IndexOffset, int TextureId)>
+                    {
+                        (indiceData.Length, 0, texId)
+                    };
+                    useTexture = true;
+                }
+                else
+                {
+                    submeshDraws = null;
+                    useTexture = false;
+                }
                 CreateVAO();
-                StatusStripUpdate("Using OpenGL Version: " + GL.GetString(StringName.Version) + "\n"
+                glControl.Invalidate();
+                var meshStatus = "Using OpenGL Version: " + GL.GetString(StringName.Version) + "\n"
                                   + "'Mouse Left'=Rotate | 'Mouse Right'=Move | 'Mouse Wheel'=Zoom \n"
-                                  + "'Ctrl W'=Wireframe | 'Ctrl S'=Shade | 'Ctrl N'=ReNormal ");
+                                  + "'Ctrl W'=Wireframe | 'Ctrl S'=Shade | 'Ctrl N'=ReNormal | 'Ctrl T'=Texture";
+                if (previewTextures.Checked && uvData == null)
+                    meshStatus += "\nNo UV0 on this mesh; showing the shaded view.";
+                StatusStripUpdate(meshStatus);
             }
             else
             {
@@ -1642,6 +1691,9 @@ namespace AssetStudio.GUI
 
         private void PreviewGameObject(GameObject m_GameObject)
         {
+            var uvs = JsonConvert.DeserializeObject<Dictionary<string, (bool, int)>>(Properties.Settings.Default.uvs);
+            if (previewTextures.Checked && uvs != null)
+                uvs["UV0"] = (true, uvs.TryGetValue("UV0", out var uv0) ? uv0.Item2 : 0);
             var options = new ModelConverter.Options()
             {
                 imageFormat = Properties.Settings.Default.convertType,
@@ -1650,7 +1702,7 @@ namespace AssetStudio.GUI
                 exportMaterials = false,
                 exportAnimations = false,
                 materials = new HashSet<Material>(),
-                uvs = JsonConvert.DeserializeObject<Dictionary<string, (bool, int)>>(Properties.Settings.Default.uvs),
+                uvs = uvs,
                 texs = JsonConvert.DeserializeObject<Dictionary<string, int>>(Properties.Settings.Default.texs),
             };
             var model = new ModelConverter(m_GameObject, options, Array.Empty<AnimationClip>());
@@ -1658,6 +1710,9 @@ namespace AssetStudio.GUI
         }
         private void PreviewAnimator(Animator m_Animator)
         {
+            var uvs = JsonConvert.DeserializeObject<Dictionary<string, (bool, int)>>(Properties.Settings.Default.uvs);
+            if (previewTextures.Checked && uvs != null)
+                uvs["UV0"] = (true, uvs.TryGetValue("UV0", out var uv0) ? uv0.Item2 : 0);
             var options = new ModelConverter.Options()
             {
                 imageFormat = Properties.Settings.Default.convertType,
@@ -1666,7 +1721,7 @@ namespace AssetStudio.GUI
                 exportMaterials = false,
                 exportAnimations = false,
                 materials = new HashSet<Material>(),
-                uvs = JsonConvert.DeserializeObject<Dictionary<string, (bool, int)>>(Properties.Settings.Default.uvs),
+                uvs = uvs,
                 texs = JsonConvert.DeserializeObject<Dictionary<string, int>>(Properties.Settings.Default.texs),
             };
             var model = new ModelConverter(m_Animator, options, Array.Empty<AnimationClip>());
@@ -1683,28 +1738,32 @@ namespace AssetStudio.GUI
 
         private void PreviewModel(ModelConverter model)
         {
+            ClearPreviewTextures();
             if (model.MeshList.Count > 0)
             {
                 viewMatrixData = Matrix4.CreateRotationY(-(float)Math.PI / 4) * Matrix4.CreateRotationX(-(float)Math.PI / 6);
+                var allVertices = model.MeshList.SelectMany(x => x.VertexList).ToArray();
                 #region Vertices
-                vertexData = model.MeshList.SelectMany(x => x.VertexList).Select(x => new OpenTK.Mathematics.Vector3(x.Vertex.X, x.Vertex.Y, x.Vertex.Z)).ToArray();
+                vertexData = allVertices.Select(x => new OpenTK.Mathematics.Vector3(x.Vertex.X, x.Vertex.Y, x.Vertex.Z)).ToArray();
                 // Calculate Bounding
                 var min = vertexData.Aggregate(OpenTK.Mathematics.Vector3.ComponentMin);
                 var max = vertexData.Aggregate(OpenTK.Mathematics.Vector3.ComponentMax);
 
-                // Calculate modelMatrix
+                // Calculate modelMatrix (center the model, then fit it in a 2-unit box)
                 var dist = max - min;
-                var offset = (max - min) / 2;
+                var offset = (max + min) / 2f;
                 float d = Math.Max(1e-5f, dist.Length);
                 modelMatrixData = Matrix4.CreateTranslation(-offset) * Matrix4.CreateScale(2f / d);
                 #endregion
                 #region Indicies
                 int meshOffset = 0;
                 var indices = new List<int>();
+                var submeshRanges = new List<(int IndexCount, int IndexOffset, string Material)>();
                 foreach (var mesh in model.MeshList)
                 {
                     foreach (var submesh in mesh.SubmeshList)
                     {
+                        int firstIndex = indices.Count;
                         foreach (var face in submesh.FaceList)
                         {
                             foreach (var index in face.VertexIndices)
@@ -1712,13 +1771,16 @@ namespace AssetStudio.GUI
                                 indices.Add(submesh.BaseVertex + index + meshOffset);
                             }
                         }
+                        int submeshIndexCount = indices.Count - firstIndex;
+                        if (submeshIndexCount > 0)
+                            submeshRanges.Add((submeshIndexCount, firstIndex, submesh.Material));
                     }
                     meshOffset += mesh.VertexList.Count;
                 }
                 indiceData = indices.ToArray();
                 #endregion
                 #region Normals
-                normalData = model.MeshList.SelectMany(x => x.VertexList).Select(x => new OpenTK.Mathematics.Vector3(x.Normal.X, x.Normal.Y, x.Normal.Z)).ToArray();
+                normalData = allVertices.Select(x => new OpenTK.Mathematics.Vector3(x.Normal.X, x.Normal.Y, x.Normal.Z)).ToArray();
                 // calculate normal by ourself
                 normal2Data = new OpenTK.Mathematics.Vector3[vertexData.Length];
                 int[] normalCalculatedCount = new int[vertexData.Length];
@@ -1745,19 +1807,278 @@ namespace AssetStudio.GUI
                 }
                 #endregion
                 #region Colors
-                colorData = model.MeshList.SelectMany(x => x.VertexList).Select(x => new OpenTK.Mathematics.Vector4(x.Color.R, x.Color.G, x.Color.B, x.Color.A)).ToArray();
+                colorData = allVertices.Select(x => new OpenTK.Mathematics.Vector4(x.Color.R, x.Color.G, x.Color.B, x.Color.A)).ToArray();
+                #endregion
+                #region UV
+                if (previewTextures.Checked && allVertices.Length > 0)
+                {
+                    var uvArray = new OpenTK.Mathematics.Vector2[allVertices.Length];
+                    bool anyUV = false;
+                    for (int i = 0; i < allVertices.Length; i++)
+                    {
+                        var uvs = allVertices[i].UV;
+                        if (uvs != null && uvs.Length > 0 && uvs[0] != null)
+                        {
+                            uvArray[i] = new OpenTK.Mathematics.Vector2(uvs[0][0], 1f - uvs[0][1]);
+                            anyUV = true;
+                        }
+                    }
+                    if (anyUV)
+                        uvData = uvArray;
+                }
                 #endregion
                 glControl.Visible = true;
+                EnsureGLResources();
+                if (previewTextures.Checked && uvData != null && submeshRanges.Count > 0)
+                {
+                    var textureCache = new Dictionary<string, int>();
+                    submeshDraws = new List<(int IndexCount, int IndexOffset, int TextureId)>();
+                    foreach (var range in submeshRanges)
+                    {
+                        int texId = GetModelSubmeshTextureId(model, range.Material, textureCache);
+                        submeshDraws.Add((range.IndexCount, range.IndexOffset, texId));
+                    }
+                    useTexture = true;
+                }
+                else
+                {
+                    submeshDraws = null;
+                    useTexture = false;
+                }
                 CreateVAO();
-                StatusStripUpdate("Using OpenGL Version: " + GL.GetString(StringName.Version) + "\n"
+                glControl.Invalidate();
+                var modelStatus = "Using OpenGL Version: " + GL.GetString(StringName.Version) + "\n"
                                   + "'Mouse Left'=Rotate | 'Mouse Right'=Move | 'Mouse Wheel'=Zoom \n"
-                                  + "'Ctrl W'=Wireframe | 'Ctrl S'=Shade | 'Ctrl N'=ReNormal ");
+                                  + "'Ctrl W'=Wireframe | 'Ctrl S'=Shade | 'Ctrl N'=ReNormal | 'Ctrl T'=Texture";
+                if (previewTextures.Checked && uvData == null)
+                    modelStatus += "\nNo UV0 on this model; showing the shaded view.";
+                StatusStripUpdate(modelStatus);
             }
             else
             {
                 StatusStripUpdate("Unable to preview this model");
             }
         }
+
+        #region Texture preview helpers
+        private void ClearPreviewTextures()
+        {
+            try
+            {
+                if (glControlLoaded && previewTextureIds.Count > 0)
+                {
+                    glControl.MakeCurrent();
+                    foreach (var id in previewTextureIds)
+                        GL.DeleteTexture(id);
+                }
+            }
+            catch { }
+            previewTextureIds.Clear();
+            checkerTextureId = 0;
+            useTexture = false;
+            submeshDraws = null;
+            uvData = null;
+        }
+
+        private int RegisterTexture(int id)
+        {
+            previewTextureIds.Add(id);
+            return id;
+        }
+
+        private static int UploadTexture(byte[] bgra, int width, int height)
+        {
+            int id = GL.GenTexture();
+            GL.BindTexture(TextureTarget.Texture2D, id);
+            GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, (int)TextureMinFilter.Linear);
+            GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter, (int)TextureMagFilter.Linear);
+            GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapS, (int)TextureWrapMode.Repeat);
+            GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapT, (int)TextureWrapMode.Repeat);
+            GL.PixelStore(PixelStoreParameter.UnpackAlignment, 1);
+            var handle = GCHandle.Alloc(bgra, GCHandleType.Pinned);
+            try
+            {
+                GL.TexImage2D(TextureTarget.Texture2D, 0, PixelInternalFormat.Rgba8, width, height, 0,
+                              PixelFormat.Bgra, PixelType.UnsignedByte, handle.AddrOfPinnedObject());
+            }
+            finally
+            {
+                handle.Free();
+                GL.PixelStore(PixelStoreParameter.UnpackAlignment, 4);
+            }
+            GL.BindTexture(TextureTarget.Texture2D, 0);
+            return id;
+        }
+
+        private static byte[] CreateCheckerBgra(int size, int cells)
+        {
+            var buffer = new byte[size * size * 4];
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    bool light = (((x * cells) / size) + ((y * cells) / size)) % 2 == 0;
+                    byte v = light ? (byte)225 : (byte)70;
+                    int i = (y * size + x) * 4;
+                    buffer[i] = v;                                 // B
+                    buffer[i + 1] = v;                             // G
+                    buffer[i + 2] = light ? (byte)235 : (byte)60;  // R
+                    buffer[i + 3] = 255;                           // A
+                }
+            }
+            return buffer;
+        }
+
+        private int CheckerTextureId()
+        {
+            if (checkerTextureId != 0)
+                return checkerTextureId;
+            checkerTextureId = RegisterTexture(UploadTexture(CreateCheckerBgra(256, 8), 256, 256));
+            return checkerTextureId;
+        }
+
+        // UV0 of a raw Mesh, V flipped for OpenGL's bottom-up texture space
+        private void BuildMeshUV(Mesh m_Mesh)
+        {
+            uvData = null;
+            var uv0 = m_Mesh.GetUV(0);
+            if (uv0 == null || uv0.Length < m_Mesh.m_VertexCount * 2)
+                return;
+            uvData = new OpenTK.Mathematics.Vector2[m_Mesh.m_VertexCount];
+            for (int v = 0; v < m_Mesh.m_VertexCount; v++)
+                uvData[v] = new OpenTK.Mathematics.Vector2(uv0[v * 2], 1f - uv0[v * 2 + 1]);
+        }
+
+        // A raw Mesh names no material, so look one up through the renderers that draw it
+        private int GetRawMeshTextureId(Mesh mesh)
+        {
+            try
+            {
+                var tex = GetMeshTexture2D(mesh);
+                if (tex != null)
+                {
+                    using var image = tex.ConvertToImage(true, Properties.Settings.Default.unpackNormalMaps);
+                    var data = image.ConvertToBytes();
+                    if (data != null && image.Width > 0 && image.Height > 0)
+                        return RegisterTexture(UploadTexture(data, image.Width, image.Height));
+                }
+            }
+            catch (Exception e)
+            {
+                Logger.Debug($"Mesh preview texture failed for \"{mesh.m_Name}\": {e.Message}");
+            }
+            return CheckerTextureId();
+        }
+
+        private Texture2D GetMeshTexture2D(Mesh mesh)
+        {
+            if (meshTextureCache == null)
+                BuildMeshTextureCache();
+            meshTextureCache.TryGetValue(mesh, out var texture);
+            return texture;
+        }
+
+        private void BuildMeshTextureCache()
+        {
+            meshTextureCache = new Dictionary<Mesh, Texture2D>();
+            Texture2D FindFirstTexture(Renderer renderer)
+            {
+                return TryFirstMaterialTexture(renderer.m_Materials, out var t) ? t : null;
+            }
+            foreach (var assetsFile in assetsManager.assetsFileList)
+            {
+                foreach (var obj in assetsFile.Objects)
+                {
+                    if (obj is SkinnedMeshRenderer smr)
+                    {
+                        if (smr.m_Mesh != null && smr.m_Mesh.TryGet(out var mesh) && mesh != null)
+                        {
+                            var tex = FindFirstTexture(smr);
+                            if (tex != null && !meshTextureCache.ContainsKey(mesh))
+                                meshTextureCache.Add(mesh, tex);
+                        }
+                    }
+                    else if (obj is GameObject go)
+                    {
+                        if (go.m_MeshFilter != null && go.m_MeshRenderer != null
+                            && go.m_MeshFilter.m_Mesh != null
+                            && go.m_MeshFilter.m_Mesh.TryGet(out var mesh) && mesh != null)
+                        {
+                            var tex = FindFirstTexture(go.m_MeshRenderer);
+                            if (tex != null && !meshTextureCache.ContainsKey(mesh))
+                                meshTextureCache.Add(mesh, tex);
+                        }
+                    }
+                }
+            }
+        }
+
+        private static bool TryFirstMaterialTexture(List<PPtr<Material>> materials, out Texture2D texture)
+        {
+            texture = null;
+            if (materials == null)
+                return false;
+            foreach (var materialPtr in materials)
+            {
+                if (materialPtr == null || !materialPtr.TryGet(out var material) || material?.m_SavedProperties?.m_TexEnvs == null)
+                    continue;
+                Texture2D fallback = null;
+                foreach (var texEnv in material.m_SavedProperties.m_TexEnvs)
+                {
+                    if (texEnv.Value?.m_Texture == null)
+                        continue;
+                    if (texEnv.Key == "_MainTex" && texEnv.Value.m_Texture.TryGet<Texture2D>(out var main) && main != null)
+                    {
+                        texture = main;
+                        return true;
+                    }
+                    if (fallback == null && texEnv.Value.m_Texture.TryGet<Texture2D>(out var any) && any != null)
+                        fallback = any;
+                }
+                if (fallback != null)
+                {
+                    texture = fallback;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private int GetModelSubmeshTextureId(ModelConverter model, string materialName, Dictionary<string, int> cache)
+        {
+            try
+            {
+                ImportedMaterial material = null;
+                if (!string.IsNullOrEmpty(materialName) && model.MaterialList != null)
+                    material = model.MaterialList.FirstOrDefault(x => x != null && x.Name == materialName);
+                var textureRef = material?.Textures?.FirstOrDefault(x => x.Dest == 0) ?? material?.Textures?.FirstOrDefault();
+                if (textureRef != null && !string.IsNullOrEmpty(textureRef.Name))
+                {
+                    if (cache.TryGetValue(textureRef.Name, out var cachedId))
+                        return cachedId;
+                    ImportedTexture importedTexture = model.TextureList?.FirstOrDefault(x => x != null && x.Name == textureRef.Name);
+                    if (importedTexture?.Data != null && importedTexture.Data.Length > 0)
+                    {
+                        var decoded = ImageExtensions.DecodeToBgra(importedTexture.Data);
+                        if (decoded.Data != null && decoded.Width > 0 && decoded.Height > 0)
+                        {
+                            int id = RegisterTexture(UploadTexture(decoded.Data, decoded.Width, decoded.Height));
+                            cache[textureRef.Name] = id;
+                            return id;
+                        }
+                    }
+                    int checkerId = CheckerTextureId();
+                    cache[textureRef.Name] = checkerId;
+                    return checkerId;
+                }
+            }
+            catch (Exception e)
+            {
+                Logger.Debug($"Model preview texture failed for material \"{materialName}\": {e.Message}");
+            }
+            return CheckerTextureId();
+        }
+        #endregion
 
         private void PreviewSprite(AssetItem assetItem, Sprite m_Sprite)
         {
@@ -1860,6 +2181,8 @@ namespace AssetStudio.GUI
             textPreviewBox.Visible = false;
             fontPreviewBox.Visible = false;
             glControl.Visible = false;
+            ClearPreviewTextures();
+            meshTextureCache = null;
             dumpTextBox.Clear();
             DumpTree.Clear(dumpTreeView);
             lastSelectedItem = null;
@@ -2712,6 +3035,18 @@ namespace AssetStudio.GUI
             Properties.Settings.Default.Save();
         }
 
+        private void previewTextures_CheckedChanged(object sender, EventArgs e)
+        {
+            Properties.Settings.Default.previewTextures = previewTextures.Checked;
+            Properties.Settings.Default.Save();
+
+            // Re-render the current asset so the toggle applies immediately
+            if (lastSelectedItem != null && enablePreview.Checked)
+            {
+                PreviewAsset(lastSelectedItem);
+            }
+        }
+
         private void specifyGame_SelectedIndexChanged(object sender, EventArgs e)
         {
             optionsToolStripMenuItem.DropDown.Visible = false;
@@ -3325,29 +3660,66 @@ namespace AssetStudio.GUI
         #region GLControl
         private void InitOpenTK()
         {
+            if (pgmID != 0) // already initialised (Load may fire after a preview asked for it)
+                return;
             ChangeGLSize(glControl.Size);
             GL.ClearColor(System.Drawing.Color.CadetBlue);
             pgmID = GL.CreateProgram();
             LoadShader("vs", ShaderType.VertexShader, pgmID, out int vsID);
             LoadShader("fs", ShaderType.FragmentShader, pgmID, out int fsID);
+            BindAttributeLocations(pgmID);
             GL.LinkProgram(pgmID);
 
             pgmColorID = GL.CreateProgram();
             LoadShader("vs", ShaderType.VertexShader, pgmColorID, out vsID);
             LoadShader("fsColor", ShaderType.FragmentShader, pgmColorID, out fsID);
+            BindAttributeLocations(pgmColorID);
             GL.LinkProgram(pgmColorID);
 
             pgmBlackID = GL.CreateProgram();
             LoadShader("vs", ShaderType.VertexShader, pgmBlackID, out vsID);
             LoadShader("fsBlack", ShaderType.FragmentShader, pgmBlackID, out fsID);
+            BindAttributeLocations(pgmBlackID);
             GL.LinkProgram(pgmBlackID);
 
-            attributeVertexPosition = GL.GetAttribLocation(pgmID, "vertexPosition");
-            attributeNormalDirection = GL.GetAttribLocation(pgmID, "normalDirection");
-            attributeVertexColor = GL.GetAttribLocation(pgmColorID, "vertexColor");
+            pgmTextureID = GL.CreateProgram();
+            LoadShader("vsTexture", ShaderType.VertexShader, pgmTextureID, out vsID);
+            LoadShader("fsTexture", ShaderType.FragmentShader, pgmTextureID, out fsID);
+            BindAttributeLocations(pgmTextureID);
+            GL.LinkProgram(pgmTextureID);
+
+            // Same slots in every program (BindAttributeLocations), so one VAO feeds them all
+            attributeVertexPosition = AttributePosition;
+            attributeNormalDirection = AttributeNormalDirection;
+            attributeVertexColor = AttributeVertexColor;
+            attributeTextureCoord = AttributeTextureCoord;
+
             uniformModelMatrix = GL.GetUniformLocation(pgmID, "modelMatrix");
             uniformViewMatrix = GL.GetUniformLocation(pgmID, "viewMatrix");
             uniformProjMatrix = GL.GetUniformLocation(pgmID, "projMatrix");
+            uniformTextureSampler = GL.GetUniformLocation(pgmTextureID, "uTexture");
+            uniformTextureModelMatrix = GL.GetUniformLocation(pgmTextureID, "modelMatrix");
+            uniformTextureViewMatrix = GL.GetUniformLocation(pgmTextureID, "viewMatrix");
+            uniformTextureProjMatrix = GL.GetUniformLocation(pgmTextureID, "projMatrix");
+        }
+
+        private static void BindAttributeLocations(int program)
+        {
+            GL.BindAttribLocation(program, AttributePosition, "vertexPosition");
+            GL.BindAttribLocation(program, AttributeNormalDirection, "normalDirection");
+            GL.BindAttribLocation(program, AttributeVertexColor, "vertexColor");
+            GL.BindAttribLocation(program, AttributeTextureCoord, "vertexUV");
+        }
+
+        // Preview asked for GL before glControl_Load ran: make the context current and set the programs up
+        private void EnsureGLResources()
+        {
+            glControl.MakeCurrent();
+            if (!glControlLoaded)
+            {
+                InitOpenTK();
+                glControlLoaded = true;
+            }
         }
 
         private static void LoadShader(string filename, ShaderType type, int program, out int address)
@@ -3384,6 +3756,18 @@ namespace AssetStudio.GUI
             GL.EnableVertexAttribArray(address);
         }
 
+        private static void CreateVBO(out int vboAddress, OpenTK.Mathematics.Vector2[] data, int address)
+        {
+            GL.GenBuffers(1, out vboAddress);
+            GL.BindBuffer(BufferTarget.ArrayBuffer, vboAddress);
+            GL.BufferData(BufferTarget.ArrayBuffer,
+                                    (IntPtr)(data.Length * OpenTK.Mathematics.Vector2.SizeInBytes),
+                                    data,
+                                    BufferUsageHint.StaticDraw);
+            GL.VertexAttribPointer(address, 2, VertexAttribPointerType.Float, false, 0, 0);
+            GL.EnableVertexAttribArray(address);
+        }
+
         private static void CreateVBO(out int vboAddress, Matrix4 data, int address)
         {
             GL.GenBuffers(1, out vboAddress);
@@ -3416,6 +3800,8 @@ namespace AssetStudio.GUI
                     CreateVBO(out var vboNormals, normalData, attributeNormalDirection);
             }
             CreateVBO(out var vboColors, colorData, attributeVertexColor);
+            if (uvData != null && uvData.Length > 0)
+                CreateVBO(out var vboUVs, uvData, attributeTextureCoord);
             CreateVBO(out var vboModelMatrix, modelMatrixData, uniformModelMatrix);
             CreateVBO(out var vboViewMatrix, viewMatrixData, uniformViewMatrix);
             CreateVBO(out var vboProjMatrix, projMatrixData, uniformProjMatrix);
@@ -3455,12 +3841,31 @@ namespace AssetStudio.GUI
             GL.BindVertexArray(vao);
             if (wireFrameMode == 0 || wireFrameMode == 2)
             {
-                GL.UseProgram(shadeMode == 0 ? pgmID : pgmColorID);
-                GL.UniformMatrix4(uniformModelMatrix, false, ref modelMatrixData);
-                GL.UniformMatrix4(uniformViewMatrix, false, ref viewMatrixData);
-                GL.UniformMatrix4(uniformProjMatrix, false, ref projMatrixData);
-                GL.PolygonMode(MaterialFace.FrontAndBack, PolygonMode.Fill);
-                GL.DrawElements(PrimitiveType.Triangles, indiceData.Length, DrawElementsType.UnsignedInt, 0);
+                if (useTexture && submeshDraws != null && submeshDraws.Count > 0)
+                {
+                    GL.UseProgram(pgmTextureID);
+                    GL.UniformMatrix4(uniformTextureModelMatrix, false, ref modelMatrixData);
+                    GL.UniformMatrix4(uniformTextureViewMatrix, false, ref viewMatrixData);
+                    GL.UniformMatrix4(uniformTextureProjMatrix, false, ref projMatrixData);
+                    GL.Uniform1(uniformTextureSampler, 0);
+                    GL.ActiveTexture(TextureUnit.Texture0);
+                    GL.PolygonMode(MaterialFace.FrontAndBack, PolygonMode.Fill);
+                    foreach (var draw in submeshDraws)
+                    {
+                        GL.BindTexture(TextureTarget.Texture2D, draw.TextureId);
+                        GL.DrawElements(PrimitiveType.Triangles, draw.IndexCount, DrawElementsType.UnsignedInt, draw.IndexOffset * sizeof(uint));
+                    }
+                    GL.BindTexture(TextureTarget.Texture2D, 0);
+                }
+                else
+                {
+                    GL.UseProgram(shadeMode == 0 ? pgmID : pgmColorID);
+                    GL.UniformMatrix4(uniformModelMatrix, false, ref modelMatrixData);
+                    GL.UniformMatrix4(uniformViewMatrix, false, ref viewMatrixData);
+                    GL.UniformMatrix4(uniformProjMatrix, false, ref projMatrixData);
+                    GL.PolygonMode(MaterialFace.FrontAndBack, PolygonMode.Fill);
+                    GL.DrawElements(PrimitiveType.Triangles, indiceData.Length, DrawElementsType.UnsignedInt, 0);
+                }
             }
             //Wireframe
             if (wireFrameMode == 1 || wireFrameMode == 2)

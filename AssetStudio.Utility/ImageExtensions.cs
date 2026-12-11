@@ -91,5 +91,25 @@ namespace AssetStudio
             }
             return null;
         }
+
+        /// <summary>
+        /// Decodes an encoded image (the bytes <see cref="Texture2D"/> conversion writes, e.g. a PNG) to a tightly
+        /// packed BGRA buffer, the layout the GUI's OpenGL preview uploads.
+        /// </summary>
+        public static (byte[] Data, int Width, int Height) DecodeToBgra(byte[] encoded)
+        {
+            using var stream = new MemoryStream(encoded);
+            using var image = Image.Load<Bgra32>(DecodeConfiguration, stream);
+            return (image.ConvertToBytes(), image.Width, image.Height);
+        }
+
+        private static readonly Configuration DecodeConfiguration = CreateDecodeConfiguration();
+
+        private static Configuration CreateDecodeConfiguration()
+        {
+            var configuration = Configuration.Default.Clone();
+            configuration.PreferContiguousImageBuffers = true;
+            return configuration;
+        }
     }
 }

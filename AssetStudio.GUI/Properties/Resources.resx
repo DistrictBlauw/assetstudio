@@ -182,6 +182,44 @@ void main()
 	color = vertexColor; 
 }</value>
   </data>
+  <data name="vsTexture" xml:space="preserve">
+    <value>#version 140
+
+in vec3 vertexPosition;
+in vec3 normalDirection;
+in vec2 vertexUV;
+uniform mat4 modelMatrix;
+uniform mat4 viewMatrix;
+uniform mat4 projMatrix;
+
+out vec3 normal;
+out vec2 uv;
+
+void main()
+{
+	gl_Position = projMatrix * viewMatrix * modelMatrix * vec4(vertexPosition, 1.0);
+	normal = normalDirection;
+	uv = vertexUV;
+}</value>
+  </data>
+  <data name="fsTexture" xml:space="preserve">
+    <value>#version 140
+
+in vec3 normal;
+in vec2 uv;
+
+uniform sampler2D uTexture;
+
+out vec4 outputColor;
+
+void main()
+{
+	vec3 n = normalize(normal);
+	float ndl = clamp(dot(n, normalize(vec3(0.45, 0.8, 0.55))), 0.0, 1.0);
+	vec4 tex = texture(uTexture, uv);
+	outputColor = vec4(tex.rgb * (0.40 + 0.60 * ndl), 1.0);
+}</value>
+  </data>
   <data name="_as" type="System.Resources.ResXFileRef, System.Windows.Forms">
     <value>..\Resources\as.ico;System.Drawing.Icon, System.Drawing, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a</value>
   </data>

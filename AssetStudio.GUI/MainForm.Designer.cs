@@ -47,6 +47,7 @@ namespace AssetStudio.GUI
             toolStripSeparator10 = new System.Windows.Forms.ToolStripSeparator();
             enablePreview = new System.Windows.Forms.ToolStripMenuItem();
             enableModelPreview = new System.Windows.Forms.ToolStripMenuItem();
+            previewTextures = new System.Windows.Forms.ToolStripMenuItem();
             modelsOnly = new System.Windows.Forms.ToolStripMenuItem();
             toolStripSeparator11 = new System.Windows.Forms.ToolStripSeparator();
             displayInfo = new System.Windows.Forms.ToolStripMenuItem();
@@ -300,7 +301,7 @@ namespace AssetStudio.GUI
             // 
             // optionsToolStripMenuItem
             // 
-            optionsToolStripMenuItem.DropDownItems.AddRange(new System.Windows.Forms.ToolStripItem[] { displayAll, toolStripSeparator10, enablePreview, enableModelPreview, modelsOnly, toolStripSeparator11, displayInfo, dumpAsTree, enableResolveDependencies, skipContainer, toolStripSeparator12, toolStripMenuItem14, specifyUnityCNKey, toolStripSeparator13, toolStripMenuItem18, toolStripMenuItem19, showExpOpt });
+            optionsToolStripMenuItem.DropDownItems.AddRange(new System.Windows.Forms.ToolStripItem[] { displayAll, toolStripSeparator10, enablePreview, enableModelPreview, previewTextures, modelsOnly, toolStripSeparator11, displayInfo, dumpAsTree, enableResolveDependencies, skipContainer, toolStripSeparator12, toolStripMenuItem14, specifyUnityCNKey, toolStripSeparator13, toolStripMenuItem18, toolStripMenuItem19, showExpOpt });
             optionsToolStripMenuItem.Name = "optionsToolStripMenuItem";
             optionsToolStripMenuItem.Size = new System.Drawing.Size(61, 20);
             optionsToolStripMenuItem.Text = "Options";
@@ -337,6 +338,15 @@ namespace AssetStudio.GUI
             enableModelPreview.Size = new System.Drawing.Size(225, 22);
             enableModelPreview.Text = "Enable model preview";
             enableModelPreview.CheckedChanged += enableModelPreview_CheckedChanged;
+            // 
+            // previewTextures
+            // 
+            previewTextures.CheckOnClick = true;
+            previewTextures.Name = "previewTextures";
+            previewTextures.Size = new System.Drawing.Size(225, 22);
+            previewTextures.Text = "Preview mesh textures (UV)";
+            previewTextures.ToolTipText = "Draw Mesh and model previews with their UV-mapped base texture.\r\nMeshes without a resolvable texture show a procedural UV checkerboard.";
+            previewTextures.CheckedChanged += previewTextures_CheckedChanged;
             // 
             // modelsOnly
             // 
@@ -1834,6 +1844,7 @@ namespace AssetStudio.GUI
         private System.Windows.Forms.ToolStripMenuItem exportSelectedNodessplitSelectedAnimationClipsToolStripMenuItem;
         private System.Windows.Forms.ToolStripMenuItem modelsOnly;
         private System.Windows.Forms.ToolStripMenuItem enableModelPreview;
+        private System.Windows.Forms.ToolStripMenuItem previewTextures;
         private System.Windows.Forms.ToolStripMenuItem enableResolveDependencies;
         private System.Windows.Forms.ToolStripMenuItem skipContainer;
         private System.Windows.Forms.ToolStripSeparator toolStripSeparator10;
